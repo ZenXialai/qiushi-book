@@ -32,7 +32,7 @@ BODY_W = PW - ML - MR        # 896
 TEXT_H = PH - MT - MB        # 1278
 
 FS = 25.5
-LEAD = 1.00                  # extra leading in em (typst adds to natural line height)
+LEAD = 1.15                  # extra leading in em (typst adds to natural line height)
 SPACING = 0.75            # kept for reference (typst par.spacing replaces leading)
 PARA_EXTRA = 0.0           # paragraph gap == line pitch (indent only)
 MAXIMG_H = 690
