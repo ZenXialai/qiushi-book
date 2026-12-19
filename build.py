@@ -222,7 +222,8 @@ def build():
     add("")
     add("// ================= 目录 =================")
     add("#page(margin: (x: 122pt, top: 130pt, bottom: 120pt), header: none,")
-    add('  footer: context align(center)[#text(size: 16pt, fill: luma(120))[#counter(page).display("i")]])[')
+    # 页码统一靠右；目录页右边距比正文少 6pt，补 h(6pt) 让两者数字右缘对齐
+    add('  footer: context align(right)[#text(size: 16pt, fill: luma(120))[#counter(page).display("i")]#h(6pt)])[')
     add("  #set par(first-line-indent: 0pt, justify: false, leading: 9pt, spacing: 0pt)")
     add('  #text(size: 27pt, weight: "bold", tracking: 8pt)[目　录]')
     add("  #v(6pt)")
@@ -265,7 +266,7 @@ def build():
 
         add("")
         add("#page(margin: (x: %gpt, top: %gpt, bottom: %gpt)," % (ML, MT, MB))
-        add('  footer: context align(center)[#text(size: 16pt, fill: luma(105))[#counter(page).display("1")]],')
+        add('  footer: context align(right)[#text(size: 16pt, fill: luma(105))[#counter(page).display("1")]],')
         add("  header: [")
         add('  #set text(size: 13pt, fill: luma(125))')
         add("  #grid(columns: (1fr, 1fr), align: (left, right))[%s][%s]" % (TITLE_CN, esc(title)))
