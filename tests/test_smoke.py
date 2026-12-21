@@ -180,10 +180,11 @@ class MakeCliTest(unittest.TestCase):
         m = self.make
         patches = [mock.patch.object(m, "ROOT", self.project),
                    mock.patch.object(m, "run", side_effect=self.fake_run),
-                   mock.patch.object(m, "typst", return_value="typst")]
+                   mock.patch.object(m, "typst", return_value="typst"),
+                   mock.patch.dict(os.environ, {"QIUSHI_WORK_DIR": str(self.project)})]
         probe_mock = mock.patch.object(m, "resolve_target", return_value=probe)
         # main() 会打印中文进度/完成信息；捕获输出，避免非中文 Windows 的 cp1252 管道编码报错。
-        with patches[0], patches[1], patches[2], probe_mock as resolve, \
+        with patches[0], patches[1], patches[2], patches[3], probe_mock as resolve, \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             m.main(argv + ["--out", str(self.tmp / "books")])
         self.last_output = out.getvalue()

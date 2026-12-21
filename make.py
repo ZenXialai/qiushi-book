@@ -21,27 +21,19 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-from paths import output_dir
-OUT_DIR = output_dir()
-
-TYPST_CANDIDATES = [
-    shutil.which("typst") or "",
-    r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Packages"
-    r"\Typst.Typst_Microsoft.Winget.Source_8wekyb3d8bbwe"
-    r"\typst-x86_64-pc-windows-msvc\typst.exe",
-]
+from paths import find_typst, font_dir, output_dir, work_dir
 
 
 def typst() -> str:
-    for c in TYPST_CANDIDATES:
-        if c and Path(c).exists():
-            return c
-    sys.exit("找不到 typst，可先 winget install --id Typst.Typst -e")
+    exe = find_typst()
+    if not exe:
+        sys.exit("找不到 typst，可先 winget install --id Typst.Typst -e")
+    return exe
 
 
 def run(cmd: list[str]) -> None:
     print("$", " ".join(str(c) for c in cmd))
-    r = subprocess.run(cmd, cwd=ROOT)
+    r = subprocess.run(cmd, cwd=work_dir())
     if r.returncode:
         sys.exit("command failed: %s" % cmd[0])
 
@@ -81,9 +73,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--force", action="store_true", help="忽略缓存，重新抓取")
     ap.add_argument("--out", help="PDF 输出目录（默认 ./output）")
     a = ap.parse_args(argv)
-    global OUT_DIR
-    if a.out:
-        OUT_DIR = output_dir(a.out)
+    out_dir = output_dir(a.out)
+    work = work_dir()
 
     # URL 或省略年份/期号时，先解析出真实期号，再决定所有中间文件的名称。
     # 不能拿"运行时的最新一期"给指定期号命名，否则会串期并污染缓存。
@@ -93,13 +84,13 @@ def main(argv: list[str] | None = None) -> None:
         target = {"year": a.year, "no": a.issue}
     tag = issue_tag(target["year"], target["no"])
 
-    js = ROOT / ("issue-%s.json" % tag)
+    js = work / ("issue-%s.json" % tag)
     cached = read_issue_meta(js)
     # 旧版本可能把 A 期存进了 B 期的文件名；元数据不匹配就重新抓取。
     if not a.force and cached == target:
         print("复用缓存：%s（%d年第%d期）" % (js.name, target["year"], target["no"]))
     else:
-        cmd = [sys.executable, "extract.py", "--imgdir", "img/%s" % tag,
+        cmd = [sys.executable, str(ROOT / "extract.py"), "--imgdir", "img/%s" % tag,
                "--out", js.name]
         if a.url:
             cmd += ["--url", a.url]
@@ -111,16 +102,16 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit("抓取结果的期号与目标不一致：期望 %s，实际 %s；未生成 PDF"
                              % (tag, actual or "无法读取"))
 
-    typ = ROOT / ("book-%s.typ" % tag)
-    pdf = ROOT / ("book-%s.pdf" % tag)
-    run([sys.executable, "build.py", js.name, typ.name])
-    run([typst(), "compile", typ.name, pdf.name, "--font-path", "fonts"])
+    typ = work / ("book-%s.typ" % tag)
+    pdf = work / ("book-%s.pdf" % tag)
+    run([sys.executable, str(ROOT / "build.py"), js.name, typ.name])
+    run([typst(), "compile", typ.name, pdf.name, "--font-path", str(font_dir())])
 
     meta = json.loads(js.read_text(encoding="utf-8"))["issue"]
     name = "求是%d年第%d期-精排版.pdf" % (meta["year"], meta["no"])
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(pdf, OUT_DIR / name)
-    print("\n完成：%s" % (OUT_DIR / name))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(pdf, out_dir / name)
+    print("\n完成：%s" % (out_dir / name))
     print("      %d 篇 / %d 幅图 / 元数据 %s" %
           (meta["n_articles"], meta.get("n_images", 0), meta["publish"]))
 

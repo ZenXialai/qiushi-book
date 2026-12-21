@@ -9,6 +9,10 @@
 # ---- 字体（OFL 衍生文件，由 make_fonts.py 本地生成）----
 /fonts/
 
+# ---- 构建缓存与发布成品（不入库，随 GitHub Release 分发）----
+/.build/
+/dist/
+
 # ---- 上游仓库：使用者自行 clone，本项目不 vendor ----
 /Qiushi-Downloader/
 /vendor/

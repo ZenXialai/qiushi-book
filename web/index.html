@@ -65,7 +65,7 @@
     <div class="mark">求</div>
     <div>
       <h1>《求是》PDF 生成器</h1>
-      <div class="sub">选期号 → 一键生成平板精排版 PDF（思源宋体 · 目录页码 · 图注随图）</div>
+      <div class="sub">选期号 → 一键生成平板精排版 PDF（内置 Qiushi Serif 中文字体 · 目录页码 · 图注随图）</div>
     </div>
   </header>
 
@@ -120,9 +120,10 @@
 
   <div class="foot">
     输出目录：<span id="outDir">—</span><br>
+    <span id="versionLine">求是精排</span><br>
     生成一次约需 60–120 秒（20 余篇文章与图片需逐篇抓取）<br>
-    <button id="quitBtn" class="ghost" style="margin-top:12px;font-size:13px;padding:7px 14px">退出服务</button>
-    <div id="quitTip" style="color:var(--ok);display:none;margin-top:8px">服务已关闭，可以关掉这个页面了。</div>
+    <button id="quitBtn" class="ghost" style="margin-top:12px;font-size:13px;padding:7px 14px">退出求是</button>
+    <div id="quitTip" style="color:var(--ok);display:none;margin-top:8px">求是已退出，后台服务已关闭，可以关掉这个页面了。</div>
   </div>
 </div>
 
@@ -137,9 +138,15 @@ async function health(){
   try{
     const r = await fetch('/api/health'); const d = await r.json();
     $('#outDir').textContent = d.out_dir || '—';
+    const modeName = d.mode === 'installed' ? '安装版' : (d.mode === 'portable' ? '便携版' : '源码运行');
+    $('#versionLine').textContent = '求是精排 v' + d.version + ' · ' + modeName;
     if(d.missing && d.missing.length){
       const el = $('#envBanner'); el.dataset.kind='bad';
-      showBanner(el, '环境缺少：' + d.missing.join('、') + '，生成会失败。缺 typst 请执行 winget install --id Typst.Typst -e；缺字体请运行 python make_fonts.py。');
+      if(d.packaged){
+        showBanner(el, '安装组件不完整：' + d.missing.join('、') + '。请重新下载并安装求是精排。');
+      }else{
+        showBanner(el, '环境缺少：' + d.missing.join('、') + '，生成会失败。缺 typst 请执行 winget install --id Typst.Typst -e；缺字体请运行 python make_fonts.py。');
+      }
     }
   }catch(e){}
 }

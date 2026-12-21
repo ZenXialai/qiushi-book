@@ -22,43 +22,68 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 BASE = Path(__file__).resolve().parent
+CODE = BASE.parent
 sys.path.insert(0, str(BASE.parent))    # 仓库根目录（paths.py 在这里）
-from paths import output_dir  # noqa: E402
-BOOK = BASE.parent
+from paths import (data_dir, find_repo, find_typst, font_dir, fonts_ok,  # noqa: E402
+                   is_packaged, mode, output_dir, work_dir)
+from version import APP_NAME, PRODUCT, __version__  # noqa: E402
+
+WORK = work_dir()
 OUT_DIR = output_dir()
 PY = sys.executable
 UI = BASE / "index.html"
 
-TYPST_CANDIDATES = [
-    shutil.which("typst") or "",
-    r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Packages"
-    r"\Typst.Typst_Microsoft.Winget.Source_8wekyb3d8bbwe"
-    r"\typst-x86_64-pc-windows-msvc\typst.exe",
-]
-
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def _redirect_log() -> None:
+    """打包启动器不弹控制台，把服务日志写到用户数据目录。"""
+    target = os.environ.get("QIUSHI_LOG_FILE")
+    if not target:
+        return
+    path = Path(target)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = open(path, "a", encoding="utf-8", errors="replace", buffering=1)
+    sys.stdout = stream
+    sys.stderr = stream
+
+
+_redirect_log()
 
 
 # --------------------------------------------------------------------------
 # 环境检查
 # --------------------------------------------------------------------------
 def find_typst() -> str:
-    for c in TYPST_CANDIDATES:
-        if c and Path(c).exists():
-            return c
-    return ""
+    # 保留这个函数名便于测试替换；实现统一在 paths.find_typst。
+    from paths import find_typst as _resolve
+    return _resolve()
 
 
 def env_status() -> dict:
     typst = find_typst()
-    fonts = [BOOK / "fonts" / "QiushiSerif-Regular.ttf",
-             BOOK / "fonts" / "QiushiSerif-Bold.ttf"]
+    good_fonts = fonts_ok()
+    try:
+        repo = str(find_repo())
+    except SystemExit:
+        repo = ""
+    missing = ([x for x, bad in (("typst", not typst), ("字体", not good_fonts),
+                                  ("Qiushi-Downloader", not repo)) if bad])
     return {
+        "product": PRODUCT,
+        "app_name": APP_NAME,
+        "version": __version__,
+        "mode": mode(),
+        "packaged": is_packaged(),
         "typst": typst,
-        "fonts_ok": all(f.exists() for f in fonts),
+        "fonts_ok": good_fonts,
+        "font_dir": str(font_dir()),
+        "repo": repo,
+        "python": PY,
+        "work_dir": str(WORK),
+        "data_dir": str(data_dir()),
         "out_dir": str(OUT_DIR),
-        "missing": [x for x in (["typst"] if not typst else [])
-                    + ([] if all(f.exists() for f in fonts) else ["字体"]) if x],
+        "missing": missing,
     }
 
 
@@ -76,7 +101,9 @@ class Job:
         self.log: list[str] = []
         self.pdf: Path | None = None
         self.name = ""
-        self.pages = 0
+        # pymupdf 只是开发机上的可选加速依赖，成品不内置；没有它也能完成排版，
+        # 此时不要把未知页数写成“0 页”。
+        self.pages: int | None = None
         self.size = 0
         self.error = ""
         self.proc: subprocess.Popen | None = None
@@ -104,6 +131,34 @@ class Job:
 JOBS: dict[str, Job] = {}
 
 
+def terminate_job_proc(proc: subprocess.Popen | None) -> None:
+    """结束一个任务子进程（Windows 上连同它的子进程一起结束）。"""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=CREATE_NO_WINDOW, timeout=5)
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=3)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def cancel_all_jobs() -> None:
+    for job in list(JOBS.values()):
+        if job.state == "running":
+            job.state = "cancelled"
+            job.stage = "已取消"
+            terminate_job_proc(job.proc)
+            job.add("服务退出，任务已取消")
+
+
 def run_stream(job: Job, cmd: list[str], stage: str, base_pct: float, span: float,
                weight_of=None) -> int:
     """跑子进程并把 stdout 实时写进日志，按需更新进度。"""
@@ -111,7 +166,7 @@ def run_stream(job: Job, cmd: list[str], stage: str, base_pct: float, span: floa
     job.pct = max(job.pct, base_pct)
     job.add("$ " + " ".join(cmd))
     job.proc = subprocess.Popen(
-        cmd, cwd=str(BOOK), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        cmd, cwd=str(WORK), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", bufsize=1,
         creationflags=CREATE_NO_WINDOW,
     )
@@ -131,9 +186,9 @@ def run_job(job: Job) -> None:
         if job.state == "cancelled":
             return
         tag = "%d-%02d" % (job.year, job.no)
-        js = BOOK / ("issue-%s.json" % tag)
-        typ = BOOK / ("book-%s.typ" % tag)
-        pdf = BOOK / ("book-%s.pdf" % tag)
+        js = WORK / ("issue-%s.json" % tag)
+        typ = WORK / ("book-%s.typ" % tag)
+        pdf = WORK / ("book-%s.pdf" % tag)
 
         total = {"n": 0}
 
@@ -151,7 +206,7 @@ def run_job(job: Job) -> None:
                 return 1.0
             return None
 
-        code = run_stream(job, [PY, "extract.py", "--year", str(job.year),
+        code = run_stream(job, [PY, str(CODE / "extract.py"), "--year", str(job.year),
                                 "--issue", str(job.no),
                                 "--imgdir", "img/%s" % tag,
                                 "--out", js.name],
@@ -163,7 +218,7 @@ def run_job(job: Job) -> None:
 
         if job.state == "cancelled":
             return
-        code = run_stream(job, [PY, "build.py", js.name, typ.name],
+        code = run_stream(job, [PY, str(CODE / "build.py"), js.name, typ.name],
                           "排版（生成 Typst 源）", 72, 6)
         if code != 0:
             raise RuntimeError("排版脚本失败（exit %d）" % code)
@@ -174,7 +229,7 @@ def run_job(job: Job) -> None:
         if not typst:
             raise RuntimeError("找不到 typst，无法编译 PDF")
         code = run_stream(job, [typst, "compile", typ.name, pdf.name,
-                                "--font-path", "fonts"],
+                                "--font-path", str(font_dir())],
                           "编译 PDF", 78, 18)
         if code != 0 or not pdf.exists():
             raise RuntimeError("PDF 编译失败（exit %d）" % code)
@@ -200,11 +255,12 @@ def run_job(job: Job) -> None:
             import pymupdf
             job.pages = pymupdf.open(dst).page_count
         except Exception:
-            job.pages = 0
+            job.pages = None
         job.pct = 100.0
         job.state = "done"
         job.stage = "完成"
-        job.add("完成：%s（%d 页，%.1f MB）" % (dst, job.pages, job.size / 1048576))
+        pages = "%d 页，" % job.pages if job.pages else ""
+        job.add("完成：%s（%s%.1f MB）" % (dst, pages, job.size / 1048576))
     except Exception as exc:
         job.state = "error"
         job.error = str(exc)
@@ -343,21 +399,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": "任务不存在"}, 404)
             job.state = "cancelled"
             job.stage = "已取消"
-            if job.proc:
-                try:
-                    job.proc.terminate()
-                except Exception:
-                    pass
+            terminate_job_proc(job.proc)
             job.add("已取消")
             return self._json({"ok": True})
 
         if p == "/api/shutdown":
             self._json({"ok": True})
+
             def _bye():
-                time.sleep(0.3)
-                self.server.shutdown()      # 停止 serve_forever，主线程退出
-                time.sleep(0.3)
-                os._exit(0)                 # 兜底
+                time.sleep(0.15)
+                cancel_all_jobs()
+                self.server.shutdown()      # 停止 serve_forever，主线程清理后退出
             threading.Thread(target=_bye, daemon=True).start()
             return
 
@@ -372,16 +424,62 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": False, "error": "not found"}, 404)
 
 
-def already_running(port: int = 8720) -> bool:
-    """已有一个实例在跑就复用它，避免每次双击都多开一个服务。"""
+def _health(port: int) -> dict | None:
     try:
         import urllib.request
         with urllib.request.urlopen("http://127.0.0.1:%d/api/health" % port,
-                                    timeout=1.5) as r:
+                                    timeout=1.2) as r:
             d = json.loads(r.read().decode("utf-8"))
-        return bool(d.get("ok") and "out_dir" in d)
+        return d if isinstance(d, dict) and d.get("ok") else None
     except Exception:
-        return False
+        return None
+
+
+def already_running(port: int = 8720) -> bool:
+    """该端口上是否已经有本产品的服务在跑。"""
+    d = _health(port)
+    return bool(d and d.get("product") == PRODUCT)
+
+
+def state_path() -> Path:
+    value = os.environ.get("QIUSHI_STATE_FILE")
+    return Path(value) if value else data_dir() / "server.json"
+
+
+def running_instance() -> dict | None:
+    """读取本数据目录的服务状态，并确认该进程仍在响应。"""
+    try:
+        state = json.loads(state_path().read_text(encoding="utf-8"))
+        port = int(state["port"])
+    except Exception:
+        return None
+    d = _health(port)
+    if d and d.get("product") == PRODUCT:
+        state["port"] = port
+        state["url"] = "http://127.0.0.1:%d/" % port
+        return state
+    return None
+
+
+def write_state(port: int) -> None:
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = {"product": PRODUCT, "version": __version__, "mode": mode(),
+             "pid": os.getpid(), "port": port, "url": "http://127.0.0.1:%d/" % port,
+             "data_dir": str(data_dir()), "started": time.strftime("%Y-%m-%d %H:%M:%S")}
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def remove_state() -> None:
+    try:
+        path = state_path()
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if int(state.get("pid", -1)) == os.getpid():
+            path.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def free_port(start: int) -> int:
@@ -396,32 +494,47 @@ def free_port(start: int) -> int:
 def main() -> None:
     import argparse
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=8720)
+    ap.add_argument("--port", type=int, default=int(os.environ.get("QIUSHI_PORT", "8720")))
     ap.add_argument("--no-open", action="store_true")
     a = ap.parse_args()
 
-    if already_running(a.port):                 # 已经开着了：只把浏览器叫起来
-        url0 = "http://127.0.0.1:%d/" % a.port
+    existing = running_instance()
+    if existing is None and already_running(a.port):
+        existing = {"url": "http://127.0.0.1:%d/" % a.port}
+    if existing is not None:                    # 已经开着了：只把浏览器叫起来
+        url0 = existing["url"]
         print("Already running: %s" % url0)
         if not a.no_open:
             webbrowser.open(url0)
         raise SystemExit(3)
 
     st = env_status()
+    print("%s v%s [%s] python=%s" % (APP_NAME, __version__, mode(), PY))
+    print("bundle/data/work/out: %s | %s | %s | %s" %
+          (os.environ.get("QIUSHI_BUNDLE_DIR", "-"), st["data_dir"], st["work_dir"], st["out_dir"]))
+    print("typst/fonts/repo: %s | %s | %s" % (st["typst"] or "-", st["font_dir"], st["repo"] or "-"))
     if st["missing"]:
         print("!! missing: %s" % ", ".join(st["missing"]))
 
     port = free_port(a.port)
     url = "http://127.0.0.1:%d/" % port
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print("Qiushi PDF maker: %s" % url)
-    print("Close this window (or press Ctrl+C) to stop the service.")
+    write_state(port)
+    print("%s ready: %s" % (PRODUCT, url))
+    if is_packaged():
+        print("Use the '退出求是' button in the page (or close this process) to stop.")
+    else:
+        print("Close this window (or press Ctrl+C) to stop the service.")
     if not a.no_open:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nbye")
+    finally:
+        cancel_all_jobs()
+        srv.server_close()
+        remove_state()
 
 
 if __name__ == "__main__":

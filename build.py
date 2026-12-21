@@ -151,7 +151,7 @@ def build():
     cover_w = 596.0
     try:                                  # 按封面图真实比例定高，换一期也不会变形
         from PIL import Image as _I
-        _cw, _ch = _I.open(ROOT / COVER).size
+        _cw, _ch = _I.open(JSON_PATH.parent / COVER).size
         cover_h = cover_w * _ch / _cw
     except Exception:
         cover_h = cover_w * 527 / 395

@@ -22,7 +22,8 @@ from PIL import Image
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 ROOT = Path(__file__).parent
 IMG = ROOT / "img"
-IMG.mkdir(exist_ok=True)
+# 中间产物写到当前工作目录（直接运行时是 ROOT；打包/网页运行时是可变工作目录）。
+WORK = Path.cwd()
 
 UA = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -244,7 +245,7 @@ def parse_blocks(content: Tag, base_url: str, art_i: int, title: str, author: st
 
 
 def download_image(url: str, local: str) -> tuple[int, int]:
-    path = ROOT / local
+    path = WORK / local
     if not path.exists():
         r = S.get(url, timeout=60)
         r.raise_for_status()
@@ -296,7 +297,7 @@ def main():
     global TOC_URL, IMGDIR
     TOC_URL, meta = resolve_issue(args)
     IMGDIR = args.imgdir
-    (ROOT / IMGDIR).mkdir(parents=True, exist_ok=True)
+    (WORK / IMGDIR).mkdir(parents=True, exist_ok=True)
     print("TOC:", TOC_URL, "|", meta)
 
     soup, _ = get(TOC_URL)
@@ -405,7 +406,7 @@ def main():
                   "cover": cover_rel, "n_articles": len(articles), "n_images": n_img},
         "articles": articles,
     }
-    (ROOT / args.out).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    (WORK / args.out).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     print("\nsaved %s: %d articles, %d images" % (args.out, len(articles), n_img))
 
 
