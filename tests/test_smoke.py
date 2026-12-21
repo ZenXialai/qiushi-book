@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -180,8 +182,11 @@ class MakeCliTest(unittest.TestCase):
                    mock.patch.object(m, "run", side_effect=self.fake_run),
                    mock.patch.object(m, "typst", return_value="typst")]
         probe_mock = mock.patch.object(m, "resolve_target", return_value=probe)
-        with patches[0], patches[1], patches[2], probe_mock as resolve:
+        # main() 会打印中文进度/完成信息；捕获输出，避免非中文 Windows 的 cp1252 管道编码报错。
+        with patches[0], patches[1], patches[2], probe_mock as resolve, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
             m.main(argv + ["--out", str(self.tmp / "books")])
+        self.last_output = out.getvalue()
         self.probe_mock = resolve
 
     def extracts(self) -> list[list[str]]:

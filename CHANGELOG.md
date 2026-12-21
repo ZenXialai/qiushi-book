@@ -10,11 +10,11 @@
   - 现在先解析目标期号的真实年份/期号，所有中间文件统一按 `YYYY-NN` 命名，抓取时显式传入目标年份和期号。
   - 复用缓存前核对 JSON 内的 `issue.year` / `issue.no`；旧版本遗留的错名缓存会被识别并重新抓取，不再输出错期成书。
   - `--url`、省略年份、省略期号同样先解析真实期号；抓取结果与目标不一致时直接报错且不生成 PDF。
-- **中文 Windows 下测试子进程解码失败**：测试统一为 Python 子进程设置 `PYTHONUTF8=1`，不再受控制台 GBK 默认编码影响；新增 3 项命令行期号/缓存回归测试。
+- **非 UTF-8 Windows 终端下测试编码失败**：测试统一为 Python 子进程设置 `PYTHONUTF8=1`，不再受控制台 GBK 默认编码影响；进程内的命令行测试捕获中文进度输出，避免英文 Windows 的 cp1252 管道报错。新增 3 项命令行期号/缓存回归测试。
 
 ### 验证结果
 
-- Windows + Python 3.14.3：`python -m unittest discover -s tests -v`，14 项全部通过（无需外部再设 `PYTHONUTF8`）。
+- Windows + Python 3.14.3：`python -m unittest discover -s tests -v`，14 项全部通过（无需外部再设 `PYTHONUTF8`）；`PYTHONIOENCODING=cp1252` 模拟英文 Windows 管道同样 14 项全过。
 - 公开仓库全新克隆后实测：`--issue 23` 生成正确的第 23 期 PDF（23 篇 / 23 幅图）；旧版错名缓存存在时运行 `--year 2026 --issue 24` 会重新抓取并生成第 24 期（21 篇 / 26 幅图）；随后重复运行 `--issue 23` 与 `--url` 均正确复用对应缓存。
 
 ## [v0.2.0] - 2026-12-19
