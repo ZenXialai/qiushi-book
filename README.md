@@ -146,9 +146,12 @@ python -m unittest discover -s tests -v
 - 语法检查、脚本互相引用是否有效（防"改名漏改引用"）
 - `start.bat` 必须是 CRLF + ASCII（防 cmd 解析错乱）
 - 不许写死开发机路径
+- 命令行期号与缓存回归测试：只给 `--issue` 时中间文件仍按目标期号命名；旧版错名缓存不会被复用
 - 用 `tests/fixture/` 造一份两篇文章的假数据，跑 `build.py` 并校验生成的 Typst；
   本机装了 typst 时顺便真编译一次
 - 仓库里不许提交文章/图片/PDF/字体
+
+测试启动的 Python 子进程统一使用 UTF-8 输出，无需手动设置 `PYTHONUTF8`；已在 Windows + Python 3.14 上验证。
 
 CI（`.github/workflows/ci.yml`）在 Ubuntu + Windows、Python 3.10/3.12 上跑这套测试，
 另有一个 job 下载 typst 真编译一份样张。

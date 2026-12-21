@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = Path(__file__).resolve().parent / "fixture"
@@ -33,6 +34,13 @@ def typst() -> str | None:
         if c and Path(c).exists():
             return c
     return None
+
+
+def child_env(**extra: str) -> dict[str, str]:
+    """子进程统一用 UTF-8 输出，避免中文 Windows（GBK）下测试解码失败。"""
+    env = dict(os.environ, PYTHONUTF8="1")
+    env.update(extra)
+    return env
 
 
 class RepoTest(unittest.TestCase):
@@ -83,7 +91,7 @@ class BuildTest(unittest.TestCase):
         out = tmp / "book.typ"
         r = subprocess.run([sys.executable, str(ROOT / "build.py"),
                             str(FIXTURE / "issue.json"), str(out)],
-                           cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+                           cwd=ROOT, env=child_env(), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
         typ = out.read_text(encoding="utf-8")
         for token in ("#set page(width:", "目录", "一篇带图片与引用的测试文章",
@@ -103,9 +111,9 @@ class BuildTest(unittest.TestCase):
         shutil.copytree(FIXTURE / "img", tmp / "img")
         subprocess.run([sys.executable, str(ROOT / "build.py"),
                         str(FIXTURE / "issue.json"), str(tmp / "book.typ")],
-                       cwd=ROOT, check=True, capture_output=True)
+                       cwd=ROOT, env=child_env(), check=True, capture_output=True)
         r = subprocess.run([exe, "compile", str(tmp / "book.typ"), str(tmp / "book.pdf")],
-                           cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+                           cwd=ROOT, env=child_env(), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         self.assertTrue((tmp / "book.pdf").stat().st_size > 10000)
 
@@ -114,7 +122,7 @@ class PathsTest(unittest.TestCase):
     def test_output_dir_env(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="qiushi-out-"))
         self.addCleanup(shutil.rmtree, tmp, True)
-        env = dict(os.environ, QIUSHI_OUT=str(tmp / "books"))
+        env = child_env(QIUSHI_OUT=str(tmp / "books"))
         r = subprocess.run([sys.executable, "-c",
                             "import paths;print(paths.output_dir())"],
                            cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
@@ -128,11 +136,94 @@ class PathsTest(unittest.TestCase):
         code = ("import paths;"
                 "paths.ROOT = __import__('pathlib').Path(%r);"
                 "print(paths.find_repo())" % str(tmp))
-        env = {k: v for k, v in os.environ.items() if k != "QIUSHI_REPO"}
+        env = child_env()
+        env.pop("QIUSHI_REPO", None)
         r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
                            capture_output=True, text=True, encoding="utf-8")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Qiushi-Downloader", r.stderr + r.stdout)
+
+
+class MakeCliTest(unittest.TestCase):
+    """期号定位与缓存命名回归测试（不联网、不依赖 typst）。"""
+
+    def setUp(self) -> None:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import make
+        self.make = make
+        self.tmp = Path(tempfile.mkdtemp(prefix="qiushi-make-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.project = self.tmp / "project"
+        self.project.mkdir()
+        (self.project / "fonts").mkdir()
+        self.calls: list[list[str]] = []
+
+    def fake_run(self, cmd: list[str]) -> None:
+        self.calls.append([str(x) for x in cmd])
+        script = Path(cmd[1]).name if len(cmd) > 1 else ""
+        if script == "extract.py":
+            opts = {cmd[i]: cmd[i + 1] for i in range(2, len(cmd), 2)}
+            year, no = int(opts["--year"]), int(opts["--issue"])
+            data = {"issue": {"title": "%d年第%d期" % (year, no), "year": year, "no": no,
+                              "publish": "2026-12-01 09:00:00", "n_articles": 0, "n_images": 0},
+                    "articles": []}
+            (self.project / opts["--out"]).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        elif script == "build.py":
+            (self.project / cmd[3]).write_text("// stub\n", encoding="utf-8")
+        elif "compile" in cmd:
+            (self.project / cmd[cmd.index("compile") + 2]).write_bytes(b"%PDF-1.4\n")
+
+    def run_make(self, argv: list[str], probe: dict | None = None) -> None:
+        m = self.make
+        patches = [mock.patch.object(m, "ROOT", self.project),
+                   mock.patch.object(m, "run", side_effect=self.fake_run),
+                   mock.patch.object(m, "typst", return_value="typst")]
+        probe_mock = mock.patch.object(m, "resolve_target", return_value=probe)
+        with patches[0], patches[1], patches[2], probe_mock as resolve:
+            m.main(argv + ["--out", str(self.tmp / "books")])
+        self.probe_mock = resolve
+
+    def extracts(self) -> list[list[str]]:
+        return [c for c in self.calls if len(c) > 1 and Path(c[1]).name == "extract.py"]
+
+    def test_issue_only_uses_target_issue_for_all_files(self) -> None:
+        """只给 --issue 时，缓存与成书都跟目标期号走，而不是运行时最新一期。"""
+        self.run_make(["--issue", "23"], probe={"year": 2026, "no": 23})
+        extracts = self.extracts()
+        self.assertEqual(len(extracts), 1)
+        self.assertIn("issue-2026-23.json", extracts[0])
+        self.assertIn("img/2026-23", extracts[0])
+        self.assertIn("--year", extracts[0])
+        self.assertIn("--issue", extracts[0])
+        self.assertFalse((self.project / "issue-2026-24.json").exists())
+        self.assertTrue((self.project / "issue-2026-23.json").exists())
+        self.assertTrue((self.tmp / "books" / "求是2026年第23期-精排版.pdf").exists())
+        self.assertFalse((self.tmp / "books" / "求是2026年第24期-精排版.pdf").exists())
+
+    def test_mismatched_legacy_cache_is_refetched(self) -> None:
+        """旧版留下的错名缓存（issue-2026-24.json 实为23期）不能被复用。"""
+        stale = self.project / "issue-2026-24.json"
+        stale.write_text(json.dumps({"issue": {"year": 2026, "no": 23, "publish": "2026-12-01 09:00:00",
+                                               "n_articles": 0, "n_images": 0}, "articles": []}),
+                         encoding="utf-8")
+        self.run_make(["--year", "2026", "--issue", "24"])
+        self.probe_mock.assert_not_called()
+        self.assertEqual(len(self.extracts()), 1)
+        issue = json.loads(stale.read_text(encoding="utf-8"))["issue"]
+        self.assertEqual((issue["year"], issue["no"]), (2026, 24))
+        self.assertTrue((self.tmp / "books" / "求是2026年第24期-精排版.pdf").exists())
+        self.assertFalse((self.tmp / "books" / "求是2026年第23期-精排版.pdf").exists())
+
+    def test_matching_cache_is_reused(self) -> None:
+        """文件名和内部期号一致时才允许跳过抓取。"""
+        good = self.project / "issue-2026-23.json"
+        good.write_text(json.dumps({"issue": {"year": 2026, "no": 23, "publish": "2026-12-01 09:00:00",
+                                               "n_articles": 0, "n_images": 0}, "articles": []}),
+                         encoding="utf-8")
+        self.run_make(["--year", "2026", "--issue", "23"])
+        self.assertEqual(self.extracts(), [])
+        self.assertTrue((self.tmp / "books" / "求是2026年第23期-精排版.pdf").exists())
 
 
 class RepoContentTest(unittest.TestCase):
