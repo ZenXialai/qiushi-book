@@ -1,15 +1,19 @@
 # -*- coding: utf-8 -*-
-"""一条命令出书：抓取 → 结构化 → Typst 排版 → PDF。
+"""一条命令出书：抓取 → 图片规范化 → PDF 精排版 / Word 可编辑版。
 
 用法：
     python make.py                      # 最新一期
     python make.py --issue 20           # 2026 年第 20 期（自动定位目录页）
     python make.py --year 2025 --issue 3
-    python make.py --issue 20 --force   # 忽略已缓存的 JSON，重新抓取
+    python make.py --issue 20 --force   # 忽略已缓存的 JSON，重新抓取并规范化图片
+    python make.py --issue 20 --format pdf      # 只要精排 PDF
+    python make.py --issue 20 --format word     # 只要可编辑 Word（无需 Typst）
+    python make.py --issue 20 --format both     # 两种都生成（默认）
 
 产物：
     issue-YYYY-NN.json / img/YYYY-NN/   中间数据
-    book-YYYY-NN.pdf                    成书（同时复制到 输出目录）
+    book-YYYY-NN.pdf / book-YYYY-NN.docx 成书（同时复制到 输出目录）
+    两种格式相互独立：一种失败不会删除另一种已经生成的文件。
 """
 from __future__ import annotations
 
@@ -22,6 +26,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 from paths import find_typst, font_dir, output_dir, work_dir
+from imagekit import ImageAssetError, repair_issue_images
+
+
+LABELS = {"pdf": "PDF 精排版", "docx": "Word 可编辑版"}
 
 
 def typst() -> str:
@@ -54,6 +62,35 @@ def read_issue_meta(path: Path) -> dict | None:
         return None
 
 
+def normalize_formats(value: str | None) -> list[str]:
+    key = (value or "both").strip().lower()
+    if key in ("both", "all"):
+        return ["pdf", "docx"]
+    if key == "word":
+        return ["docx"]
+    if key in ("pdf", "docx"):
+        return [key]
+    raise SystemExit("不支持的输出格式：%s（可选 pdf / word / both）" % value)
+
+
+def prepare_images(js: Path) -> dict:
+    """在排版前自愈旧缓存：修正扩展名/编码/尺寸，原子地回写 JSON。"""
+    try:
+        issue = json.loads(js.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit("无法读取缓存 %s：%s；可加 --force 重新抓取" % (js.name, exc))
+    try:
+        stats = repair_issue_images(issue, js.parent, strict=True, log=print)
+    except ImageAssetError as exc:
+        raise SystemExit("%s\n可加 --force 重新抓取该期；未覆盖已有成书。" % exc)
+    tmp = js.with_suffix(js.suffix + ".tmp")
+    tmp.write_text(json.dumps(issue, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(js)
+    if stats["fixed"]:
+        print("图片自愈完成：检查 %d 幅，修正 %d 幅" % (stats["checked"], stats["fixed"]))
+    return issue
+
+
 def resolve_target(a: argparse.Namespace) -> dict:
     """只做目录页定位，不下载正文和图片，先拿到真实年份/期号。"""
     import extract  # 延迟导入：仅在需要探明期号时才加载抓取依赖
@@ -71,8 +108,11 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--issue", type=int)
     ap.add_argument("--url", help="直接给目录页 URL")
     ap.add_argument("--force", action="store_true", help="忽略缓存，重新抓取")
-    ap.add_argument("--out", help="PDF 输出目录（默认 ./output）")
+    ap.add_argument("--format", "--formats", dest="format", choices=("both", "pdf", "docx", "word"),
+                    default="both", help="生成 PDF / Word / 两种（默认 both；word 即 docx）")
+    ap.add_argument("--out", help="成书输出目录（默认 ./output，PDF 与 Word 同目录）")
     a = ap.parse_args(argv)
+    formats = normalize_formats(a.format)
     out_dir = output_dir(a.out)
     work = work_dir()
 
@@ -102,18 +142,49 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit("抓取结果的期号与目标不一致：期望 %s，实际 %s；未生成 PDF"
                              % (tag, actual or "无法读取"))
 
-    typ = work / ("book-%s.typ" % tag)
-    pdf = work / ("book-%s.pdf" % tag)
-    run([sys.executable, str(ROOT / "build.py"), js.name, typ.name])
-    run([typst(), "compile", typ.name, pdf.name, "--font-path", str(font_dir())])
-
-    meta = json.loads(js.read_text(encoding="utf-8"))["issue"]
-    name = "求是%d年第%d期-精排版.pdf" % (meta["year"], meta["no"])
+    issue = prepare_images(js)
+    meta = issue["issue"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(pdf, out_dir / name)
-    print("\n完成：%s" % (out_dir / name))
-    print("      %d 篇 / %d 幅图 / 元数据 %s" %
-          (meta["n_articles"], meta.get("n_images", 0), meta["publish"]))
+    done: list[tuple[str, Path]] = []
+    failed: list[tuple[str, str]] = []
+
+    for kind in formats:
+        try:
+            if kind == "pdf":
+                typ = work / ("book-%s.typ" % tag)
+                artifact = work / ("book-%s.pdf" % tag)
+                run([sys.executable, str(ROOT / "build.py"), js.name, typ.name])
+                run([typst(), "compile", typ.name, artifact.name, "--font-path", str(font_dir())])
+                name = "求是%d年第%d期-精排版.pdf" % (meta["year"], meta["no"])
+            else:
+                artifact = work / ("book-%s.docx" % tag)
+                run([sys.executable, str(ROOT / "build_docx.py"), js.name, artifact.name])
+                name = "求是%d年第%d期-可编辑版.docx" % (meta["year"], meta["no"])
+            target = out_dir / name
+            try:
+                shutil.copyfile(artifact, target)
+            except PermissionError:
+                raise RuntimeError("无法写入 %s：文件可能正被 Word/PDF 阅读器占用，请关闭后重试" % target)
+            if not target.is_file() or target.stat().st_size == 0:
+                raise RuntimeError("排版脚本没有生成有效的 %s" % artifact.name)
+            done.append((kind, target))
+        except SystemExit as exc:
+            failed.append((kind, str(exc)))
+        except Exception as exc:  # 一种格式失败不能阻断另一种
+            failed.append((kind, "%s: %s" % (type(exc).__name__, exc)))
+
+    if done:
+        print("\n完成：")
+        for kind, target in done:
+            print("  [%s] %s（%.1f KB）" % (LABELS[kind], target, target.stat().st_size / 1024))
+        print("      %s 篇 / %s 幅图 / 元数据 %s" %
+              (meta.get("n_articles", len(issue.get("articles", []))), meta.get("n_images", "—"),
+               meta.get("publish", "—")))
+    if failed:
+        print("\n以下格式未生成（其余已生成的文件保留）：", file=sys.stderr)
+        for kind, message in failed:
+            print("  [%s] %s" % (LABELS[kind], message), file=sys.stderr)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

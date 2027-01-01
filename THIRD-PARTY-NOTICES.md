@@ -102,6 +102,7 @@ OFL 允许免费使用、研究、修改、复制、合并、发布和再分发�
 | soupsieve | 3.0.4 | MIT | BeautifulSoup 选择器 |
 | lxml | 6.0.2 | BSD-3-Clause | HTML 解析后端 |
 | Pillow | 13.0.0 | MIT-CMU / HPND | 封面与文章图片处理 |
+| python-docx | 1.1.2 | MIT | 生成可编辑 Word 文档（OOXML） |
 | certifi | 2026.10.23 | MPL-2.0 | CA 根证书 |
 | charset-normalizer | 3.4.6 | MIT | HTTP 字符集检测 |
 | idna | 3.20 | BSD-3-Clause | 国际化域名 |
@@ -126,9 +127,9 @@ HTML 源码树中可能仍按开发者文档列出或安装它们，但 Windows 
 ## 5. 内容版权（重要）
 
 本项目**只提供工具**，不包含也不随 Releases 分发《求是》任何一期的文章正文、图片或成书 PDF
-（仓库本地开发时产生的 `issue*.json`、`book*.pdf` 等均不入库）。
+（仓库本地开发时产生的 `issue*.json`、`book*.pdf`、`book*.docx` 等均不入库）。
 
 - 抓取到的文章、图片版权归**求是杂志社 / 求是网**所有；
-- 生成的 PDF 仅供**个人学习、研究、离线阅读**，不得再分发、不得商用；
+- 生成的 PDF、Word 文档仅供**个人学习、研究、离线阅读**，不得再分发、不得商用；
 - 请遵守目标站点的 robots.txt 与服务条款，控制抓取频率；
 - 本项目与求是杂志社、求是网**无任何隶属或授权关系**，非官方工具。

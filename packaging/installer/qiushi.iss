@@ -2,7 +2,7 @@
 ; 由 packaging/build_windows.py 在组装好 dist\qiushi-reader 后调用。
 #define MyAppName "求是精排"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.0"
+  #define MyAppVersion "0.4.0"
 #endif
 #define MyAppPublisher "求是精排 contributors"
 #define MyAppExeName "qiushi.exe"

@@ -28,20 +28,21 @@ class PackagingContractTest(unittest.TestCase):
     def test_version_is_consistent(self) -> None:
         ns: dict = {}
         exec((ROOT / "version.py").read_text(encoding="utf-8"), ns)
-        self.assertEqual(ns["__version__"], "0.3.0")
+        self.assertEqual(ns["__version__"], "0.4.0")
         self.assertEqual(ns["PRODUCT"], "qiushi-reader")
-        self.assertIn('AssemblyVersion("0.3.0.0")', (ROOT / "packaging/launcher/QiushiLauncher.cs").read_text(encoding="utf-8"))
-        self.assertIn('#define MyAppVersion "0.3.0"', (ROOT / "packaging/installer/qiushi.iss").read_text(encoding="utf-8"))
+        self.assertIn('AssemblyVersion("0.4.0.0")', (ROOT / "packaging/launcher/QiushiLauncher.cs").read_text(encoding="utf-8"))
+        self.assertIn('#define MyAppVersion "0.4.0"', (ROOT / "packaging/installer/qiushi.iss").read_text(encoding="utf-8"))
 
     def test_runtime_requirements_are_exact_and_lean(self) -> None:
         lines = [x.strip() for x in (ROOT / "packaging/runtime-requirements.txt").read_text(encoding="utf-8").splitlines()
                  if x.strip() and not x.startswith("#")]
-        self.assertEqual(len(lines), 10)
+        self.assertEqual(len(lines), 11)
         self.assertTrue(all("==" in x for x in lines), lines)
         for forbidden in ("fonttools", "brotli", "pymupdf", "PySide6", "QT"):
             self.assertNotIn(forbidden.lower(), "\n".join(lines).lower())
         self.assertIn("requests==2.32.3", lines)
         self.assertIn("Pillow==13.0.0", lines)
+        self.assertIn("python-docx==1.1.2", lines)
 
     def test_installer_is_per_user_and_bundles_staged_files(self) -> None:
         iss = (ROOT / "packaging/installer/qiushi.iss").read_text(encoding="utf-8")
@@ -180,7 +181,7 @@ class StagedBundleTest(unittest.TestCase):
                     "vendor/Qiushi-Downloader/models.py", "vendor/Qiushi-Downloader/Qiushi-Downloader-LICENSE.txt",
                     "licenses/OFL-1.1-SourceHanSerif.txt", "licenses/Typst-LICENSE.txt", "licenses/Typst-NOTICE.txt",
                     "licenses/Python-LICENSE.txt", "licenses/Qiushi-Downloader-LICENSE.txt", "使用说明.txt",
-                    "web/app.py", "web/index.html", "version.py", "paths.py"):
+                    "web/app.py", "web/index.html", "version.py", "paths.py", "build_docx.py", "imagekit.py"):
             self.assertTrue((STAGE / rel).is_file(), rel)
 
     def test_font_hashes_match_pinned_values(self) -> None:
@@ -195,10 +196,10 @@ class StagedBundleTest(unittest.TestCase):
     def test_embedded_python_is_isolated_and_has_lean_dependencies(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
         env["PYTHONUTF8"] = "1"
-        code = ("import sys,json,importlib.util,requests,bs4,lxml.etree,PIL;"
+        code = ("import sys,json,importlib.util,requests,bs4,lxml.etree,PIL,docx;"
                 "print(json.dumps(dict(version=sys.version_info[:3],prefix=sys.prefix,path=sys.path,"
                 "mods={n:bool(importlib.util.find_spec(n)) for n in ['fonttools','brotli','fitz','PySide6']},"
-                "req=requests.__version__,bs4=bs4.__version__,pil=PIL.__version__)))")
+                "req=requests.__version__,bs4=bs4.__version__,pil=PIL.__version__,docx=docx.__version__)))")
         r = subprocess.run([str(STAGE / "runtime/python.exe"), "-X", "utf8", "-c", code], cwd=STAGE, env=env,
                            capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -208,6 +209,7 @@ class StagedBundleTest(unittest.TestCase):
         self.assertEqual(d["req"], "2.32.3")
         self.assertEqual(d["bs4"], "4.15.0")
         self.assertEqual(d["pil"], "13.0.0")
+        self.assertEqual(d["docx"], "1.1.2")
         self.assertFalse(any(d["mods"].values()), d["mods"])
         self.assertFalse(any("AppData" in p or "Python314" in p for p in d["path"]), d["path"])
         self.assertTrue(any(str(STAGE / "runtime").lower() in p.lower() for p in d["path"]), d["path"])

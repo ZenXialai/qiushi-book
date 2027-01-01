@@ -49,7 +49,7 @@ FONT_SHA256 = {
     "QiushiSerif-Regular.ttf": "94c133d79e2d5fb58021d185510bdd3dd29b81bfc3858f3be961650ed0f48a46",
     "QiushiSerif-Bold.ttf": "de84508ce8712a383604200994be164ba403863ea56b0f74c7be9486975b9e14",
 }
-APP_FILES = ("build.py", "extract.py", "make.py", "paths.py", "version.py")
+APP_FILES = ("build.py", "build_docx.py", "extract.py", "imagekit.py", "make.py", "paths.py", "version.py")
 WEB_FILES = ("app.py", "index.html", "list_issues.py")
 LOGO_FILES = ("LICENSE", "THIRD-PARTY-NOTICES.md", "CHANGELOG.md")
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>《求是》PDF 生成器</title>
+<title>求是精排 · 杂志成书生成器</title>
 <style>
   :root{
     --red:#c1121f; --red-dark:#8e0d17; --ink:#1f2328; --muted:#6b7280;
@@ -47,9 +47,12 @@
   /* result */
   #resultCard{display:none}
   .file{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+  #resultFiles .file{padding:10px 0;border-bottom:1px solid var(--line)}
+  #resultFiles .file:last-child{border-bottom:0}
   .fname{font-weight:650;font-size:16px;word-break:break-all}
   .meta{color:var(--muted);font-size:13px;margin-top:3px}
   .actions{display:flex;gap:10px;flex-wrap:wrap}
+  .result-tools{display:flex;justify-content:flex-end;margin-top:10px}
   /* banners */
   .banner{display:none;border-radius:10px;padding:11px 14px;font-size:13.5px;margin-bottom:14px}
   .banner.bad{background:#fdecee;color:#8e0d17;border:1px solid #f7c9ce}
@@ -64,8 +67,8 @@
   <header>
     <div class="mark">求</div>
     <div>
-      <h1>《求是》PDF 生成器</h1>
-      <div class="sub">选期号 → 一键生成平板精排版 PDF（内置 Qiushi Serif 中文字体 · 目录页码 · 图注随图）</div>
+      <h1>求是精排</h1>
+      <div class="sub">选期号 → 生成精排版 PDF 与可编辑 Word（PDF 内置 Qiushi Serif；Word 可用本机字体继续编辑）</div>
     </div>
   </header>
 
@@ -91,6 +94,14 @@
         <label for="issueIn">期号</label>
         <input id="issueIn" type="number" min="1" max="60">
       </div>
+      <div class="field" id="formatField">
+        <label for="format">输出格式</label>
+        <select id="format">
+          <option value="both" selected>PDF + Word（推荐）</option>
+          <option value="pdf">仅 PDF 精排版</option>
+          <option value="docx">仅 Word 可编辑版</option>
+        </select>
+      </div>
       <button id="latestBtn" class="ghost" title="选中最新一期">最新一期</button>
       <button id="buildBtn">开始生成</button>
       <button id="cancelBtn" class="ghost" style="display:none">取消</button>
@@ -106,21 +117,14 @@
   </section>
 
   <section class="card" id="resultCard">
-    <div class="file">
-      <div>
-        <div class="fname" id="fileName"></div>
-        <div class="meta" id="fileMeta"></div>
-      </div>
-      <div class="actions">
-        <button id="downloadBtn">下载 PDF</button>
-        <button id="folderBtn" class="ghost">打开所在文件夹</button>
-      </div>
-    </div>
+    <div id="resultFiles"></div>
+    <div class="result-tools"><button id="folderBtn" class="ghost">打开所在文件夹</button></div>
   </section>
 
   <div class="foot">
     输出目录：<span id="outDir">—</span><br>
     <span id="versionLine">求是精排</span><br>
+    PDF 精排版可自动跳转目录；Word 可编辑版可用 Word/WPS 打开继续修改。两者独立生成，一种失败不影响另一种下载。<br>
     生成一次约需 60–120 秒（20 余篇文章与图片需逐篇抓取）<br>
     <button id="quitBtn" class="ghost" style="margin-top:12px;font-size:13px;padding:7px 14px">退出求是</button>
     <div id="quitTip" style="color:var(--ok);display:none;margin-top:8px">求是已退出，后台服务已关闭，可以关掉这个页面了。</div>
@@ -141,12 +145,18 @@ async function health(){
     const modeName = d.mode === 'installed' ? '安装版' : (d.mode === 'portable' ? '便携版' : '源码运行');
     $('#versionLine').textContent = '求是精排 v' + d.version + ' · ' + modeName;
     if(d.missing && d.missing.length){
-      const el = $('#envBanner'); el.dataset.kind='bad';
+      const el = $('#envBanner');
+      const wordOnly = d.word_available && !d.missing.includes('Qiushi-Downloader');
+      el.dataset.kind = wordOnly ? 'warn' : 'bad';
       if(d.packaged){
         showBanner(el, '安装组件不完整：' + d.missing.join('、') + '。请重新下载并安装求是精排。');
+      }else if(wordOnly){
+        showBanner(el, '环境提示：缺少 ' + d.missing.join('、') + '，PDF 精排版暂不可用；仍可生成 Word 可编辑版（需运行 pip install -r requirements.txt）。');
       }else{
         showBanner(el, '环境缺少：' + d.missing.join('、') + '，生成会失败。缺 typst 请执行 winget install --id Typst.Typst -e；缺字体请运行 python make_fonts.py。');
       }
+    }else{
+      showBanner($('#envBanner'), '');
     }
   }catch(e){}
 }
@@ -209,6 +219,25 @@ function render(j){
     el.textContent = log; lastLog = log; if(stick) el.scrollTop = el.scrollHeight; }
 }
 
+function showResults(j){
+  const box = $('#resultFiles'); box.innerHTML = '';
+  (j.files || []).forEach(f => {
+    const row = document.createElement('div'); row.className = 'file';
+    const info = document.createElement('div');
+    const name = document.createElement('div'); name.className = 'fname'; name.textContent = f.name;
+    const meta = document.createElement('div'); meta.className = 'meta';
+    meta.textContent = f.label + (f.pages ? ' · ' + f.pages + ' 页' : '') + ' · ' + (f.size / 1048576).toFixed(1) + ' MB';
+    info.appendChild(name); info.appendChild(meta);
+    const actions = document.createElement('div'); actions.className = 'actions';
+    const btn = document.createElement('button');
+    btn.textContent = f.kind === 'pdf' ? '下载 PDF' : '下载 Word';
+    btn.onclick = () => { location.href = f.download; };
+    if(f.kind === 'pdf') btn.id = 'downloadBtn';
+    actions.appendChild(btn); row.appendChild(info); row.appendChild(actions); box.appendChild(row);
+  });
+  $('#resultCard').style.display = (j.files && j.files.length) ? 'block' : 'none';
+}
+
 async function poll(){
   if(!currentJob) return;
   try{
@@ -216,22 +245,24 @@ async function poll(){
     const j = await r.json();
     if(!j.ok) throw new Error(j.error || '任务丢失');
     render(j);
-    if(j.state === 'done'){
+    if(j.state === 'done' || j.state === 'partial'){
       clearInterval(timer); timer = null;
-      $('#buildBtn').disabled = false; $('#cancelBtn').style.display = 'none';
-      $('#resultCard').style.display = 'block';
-      $('#fileName').textContent = j.name;
-      $('#fileMeta').textContent = (j.pages ? j.pages + ' 页 · ' : '') + (j.size/1048576).toFixed(1) + ' MB';
-      const b = $('#downloadBtn'); b.onclick = () => { location.href = '/api/download?id=' + currentJob; };
+      $('#buildBtn').disabled = false; $('#cancelBtn').style.display = 'none'; $('#format').disabled = false;
+      showResults(j);
+      if(j.state === 'partial'){
+        const el = $('#errBanner'); el.dataset.kind = 'warn';
+        showBanner(el, '部分格式未生成：' + (j.error || '请查看运行日志') + '。已生成的文件仍可下载。');
+      }
     } else if(j.state === 'error' || j.state === 'cancelled'){
       clearInterval(timer); timer = null;
-      $('#buildBtn').disabled = false; $('#cancelBtn').style.display = 'none';
+      $('#buildBtn').disabled = false; $('#cancelBtn').style.display = 'none'; $('#format').disabled = false;
+      $('#resultCard').style.display = 'none';
       const el = $('#errBanner'); el.dataset.kind = j.state === 'cancelled' ? 'warn' : 'bad';
       showBanner(el, j.state === 'cancelled' ? '已取消。' : ('生成失败：' + j.error));
     }
   }catch(e){
     clearInterval(timer); timer = null;
-    $('#buildBtn').disabled = false; $('#cancelBtn').style.display = 'none';
+    $('#buildBtn').disabled = false; $('#cancelBtn').style.display = 'none'; $('#format').disabled = false;
     const el = $('#errBanner'); el.dataset.kind='bad';
     showBanner(el, '与本地服务失联：' + e.message);
   }
@@ -241,18 +272,19 @@ async function start(){
   const p = readPick();
   if(!p.year || !p.issue){ const el=$('#errBanner'); el.dataset.kind='warn'; showBanner(el,'请先选好年份和期号'); return; }
   showBanner($('#errBanner'), '');
+  showBanner($('#envBanner'), '');
   $('#resultCard').style.display='none';
-  $('#buildBtn').disabled = true; $('#cancelBtn').style.display = 'inline-block';
+  $('#buildBtn').disabled = true; $('#cancelBtn').style.display = 'inline-block'; $('#format').disabled = true;
   $('#log').textContent = ''; lastLog = '';
   try{
     const r = await fetch('/api/build', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({year:p.year, issue:p.issue})});
+      body: JSON.stringify({year:p.year, issue:p.issue, format:$('#format').value})});
     const d = await r.json();
     if(!d.ok) throw new Error(d.error || '启动失败');
     currentJob = d.id;
     timer = setInterval(poll, 700); poll();
   }catch(e){
-    $('#buildBtn').disabled = false; $('#cancelBtn').style.display='none';
+    $('#buildBtn').disabled = false; $('#cancelBtn').style.display='none'; $('#format').disabled = false;
     const el=$('#errBanner'); el.dataset.kind='bad'; showBanner(el, '启动失败：' + e.message);
   }
 }

@@ -21,7 +21,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = Path(__file__).resolve().parent / "fixture"
 
-PY_FILES = ["build.py", "extract.py", "make.py", "make_fonts.py", "paths.py",
+PY_FILES = ["build.py", "build_docx.py", "extract.py", "imagekit.py", "make.py", "make_fonts.py", "paths.py",
             "web/app.py", "web/list_issues.py"]
 TYPST_CANDIDATES = [
     shutil.which("typst") or "",
@@ -173,13 +173,16 @@ class MakeCliTest(unittest.TestCase):
             (self.project / opts["--out"]).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         elif script == "build.py":
             (self.project / cmd[3]).write_text("// stub\n", encoding="utf-8")
+        elif script == "build_docx.py":
+            (self.project / cmd[3]).write_bytes(b"PK\x03\x04docx-stub")
         elif "compile" in cmd:
             (self.project / cmd[cmd.index("compile") + 2]).write_bytes(b"%PDF-1.4\n")
 
-    def run_make(self, argv: list[str], probe: dict | None = None) -> None:
+    def run_make(self, argv: list[str], probe: dict | None = None, typst_side_effect=None) -> None:
         m = self.make
         patches = [mock.patch.object(m, "ROOT", self.project),
                    mock.patch.object(m, "run", side_effect=self.fake_run),
+                   mock.patch.object(m, "typst", side_effect=typst_side_effect) if typst_side_effect else
                    mock.patch.object(m, "typst", return_value="typst"),
                    mock.patch.dict(os.environ, {"QIUSHI_WORK_DIR": str(self.project)})]
         probe_mock = mock.patch.object(m, "resolve_target", return_value=probe)
@@ -205,7 +208,20 @@ class MakeCliTest(unittest.TestCase):
         self.assertFalse((self.project / "issue-2026-24.json").exists())
         self.assertTrue((self.project / "issue-2026-23.json").exists())
         self.assertTrue((self.tmp / "books" / "求是2026年第23期-精排版.pdf").exists())
+        self.assertTrue((self.tmp / "books" / "求是2026年第23期-可编辑版.docx").exists())
         self.assertFalse((self.tmp / "books" / "求是2026年第24期-精排版.pdf").exists())
+
+    def test_word_only_never_needs_typst(self) -> None:
+        """只要 Word 时不应调用 Typst，也不应生成 PDF。"""
+        self.run_make(["--year", "2026", "--issue", "24", "--format", "word"],
+                      typst_side_effect=AssertionError("Word 模式不应找 Typst"))
+        scripts = [Path(c[1]).name for c in self.calls if len(c) > 1]
+        self.assertIn("build_docx.py", scripts)
+        self.assertNotIn("build.py", scripts)
+        self.assertFalse(any("compile" in c for c in self.calls))
+        books = self.tmp / "books"
+        self.assertFalse((books / "求是2026年第24期-精排版.pdf").exists())
+        self.assertTrue((books / "求是2026年第24期-可编辑版.docx").exists())
 
     def test_mismatched_legacy_cache_is_refetched(self) -> None:
         """旧版留下的错名缓存（issue-2026-24.json 实为23期）不能被复用。"""

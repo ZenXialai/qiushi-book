@@ -1,8 +1,9 @@
-"""《求是》PDF 生成器 —— 本地网页版（只用标准库，双击 start.bat 即可）。
+"""求是精排 —— 本地网页版（只用标准库，双击 start.bat 即可）。
 
     python app.py [--port 8720] [--no-open]
 
-流程：列期号 → 抓取(extract.py) → 排版(build.py + typst) → 复制到输出目录。
+流程：列期号 → 抓取(extract.py) → 图片预检/自愈 → PDF(build.py + typst)
+      和/或 Word(build_docx.py) → 复制到输出目录。两种格式互不阻断。
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import time
 import traceback
 import uuid
 import webbrowser
+from importlib.util import find_spec
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -26,6 +28,7 @@ CODE = BASE.parent
 sys.path.insert(0, str(BASE.parent))    # 仓库根目录（paths.py 在这里）
 from paths import (data_dir, find_repo, find_typst, font_dir, fonts_ok,  # noqa: E402
                    is_packaged, mode, output_dir, work_dir)
+from imagekit import ImageAssetError, repair_issue_images  # noqa: E402
 from version import APP_NAME, PRODUCT, __version__  # noqa: E402
 
 WORK = work_dir()
@@ -34,6 +37,22 @@ PY = sys.executable
 UI = BASE / "index.html"
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+LABELS = {"pdf": "PDF 精排版", "docx": "Word 可编辑版"}
+MIME_TYPES = {
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+
+
+def normalize_formats(value) -> list[str]:
+    key = str(value or "both").strip().lower()
+    if key in ("both", "all"):
+        return ["pdf", "docx"]
+    if key == "word":
+        return ["docx"]
+    if key in ("pdf", "docx"):
+        return [key]
+    raise ValueError("不支持的输出格式：%s（可选 both / pdf / word）" % value)
 
 
 def _redirect_log() -> None:
@@ -67,8 +86,12 @@ def env_status() -> dict:
         repo = str(find_repo())
     except SystemExit:
         repo = ""
+    word_pkg = bool(find_spec("docx"))
     missing = ([x for x, bad in (("typst", not typst), ("字体", not good_fonts),
+                                  ("python-docx", not word_pkg),
                                   ("Qiushi-Downloader", not repo)) if bad])
+    word_available = word_pkg and (CODE / "build_docx.py").is_file()
+    pdf_available = bool(typst and good_fonts)
     return {
         "product": PRODUCT,
         "app_name": APP_NAME,
@@ -84,6 +107,9 @@ def env_status() -> dict:
         "data_dir": str(data_dir()),
         "out_dir": str(OUT_DIR),
         "missing": missing,
+        "pdf_available": pdf_available,
+        "word_available": word_available,
+        "formats": (["pdf"] if pdf_available else []) + (["docx"] if word_available else []),
     }
 
 
@@ -91,7 +117,7 @@ def env_status() -> dict:
 # 任务
 # --------------------------------------------------------------------------
 class Job:
-    def __init__(self, year: int, issue_no: int):
+    def __init__(self, year: int, issue_no: int, formats: list[str] | None = None):
         self.id = uuid.uuid4().hex[:12]
         self.year = year
         self.no = issue_no
@@ -100,6 +126,10 @@ class Job:
         self.pct = 0.0
         self.log: list[str] = []
         self.pdf: Path | None = None
+        self.docx: Path | None = None
+        self.files: dict[str, Path] = {}
+        self.failures: dict[str, str] = {}
+        self.formats = list(formats or ["pdf", "docx"])
         self.name = ""
         # pymupdf 只是开发机上的可选加速依赖，成品不内置；没有它也能完成排版，
         # 此时不要把未知页数写成“0 页”。
@@ -119,12 +149,25 @@ class Job:
 
     def snap(self) -> dict:
         with self.lock:
+            files = []
+            for kind, path in self.files.items():
+                if not path.exists():
+                    continue
+                files.append({
+                    "kind": kind, "label": LABELS.get(kind, kind), "name": path.name,
+                    "size": path.stat().st_size, "pages": self.pages if kind == "pdf" else None,
+                    "download": "/api/download?id=%s&kind=%s" % (self.id, kind),
+                })
+            primary = self.pdf if self.pdf and self.pdf.exists() else (self.docx if self.docx and self.docx.exists() else None)
             return {
                 "id": self.id, "state": self.state, "stage": self.stage,
                 "pct": round(self.pct, 1), "log": self.log[-60:],
-                "name": self.name, "pages": self.pages, "size": self.size,
+                "name": primary.name if primary else self.name,
+                "pages": self.pages if primary == self.pdf else None,
+                "size": primary.stat().st_size if primary else self.size,
                 "error": self.error, "elapsed": round(time.time() - self.t0, 1),
-                "has_file": bool(self.pdf and self.pdf.exists()),
+                "has_file": bool(files), "files": files, "formats": list(self.formats),
+                "failures": dict(self.failures),
             }
 
 
@@ -189,6 +232,7 @@ def run_job(job: Job) -> None:
         js = WORK / ("issue-%s.json" % tag)
         typ = WORK / ("book-%s.typ" % tag)
         pdf = WORK / ("book-%s.pdf" % tag)
+        docx = WORK / ("book-%s.docx" % tag)
 
         total = {"n": 0}
 
@@ -218,49 +262,110 @@ def run_job(job: Job) -> None:
 
         if job.state == "cancelled":
             return
-        code = run_stream(job, [PY, str(CODE / "build.py"), js.name, typ.name],
-                          "排版（生成 Typst 源）", 72, 6)
-        if code != 0:
-            raise RuntimeError("排版脚本失败（exit %d）" % code)
+        job.stage = "检查图片"
+        job.pct = max(job.pct, 70.0)
+        try:
+            issue = json.loads(js.read_text(encoding="utf-8"))
+            stats = repair_issue_images(issue, js.parent, strict=True, log=job.add)
+        except ImageAssetError as exc:
+            raise RuntimeError("%s；可重新抓取该期（删除对应缓存后重试）" % exc) from exc
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError("无法读取抓取缓存：%s" % exc) from exc
+        if stats["fixed"]:
+            tmp = js.with_suffix(js.suffix + ".tmp")
+            tmp.write_text(json.dumps(issue, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(js)
+            job.add("图片自愈：修正 %d 幅（共检查 %d 幅）" % (stats["fixed"], stats["checked"]))
+        meta = issue["issue"]
+        job.stage = "准备排版"
+        job.pct = max(job.pct, 72.0)
+
+        def archive(artifact: Path, stem: str, ext: str) -> Path:
+            """复制到输出目录；同名文件被阅读器占用时换一个序号，不覆盖锁住的文件。"""
+            OUT_DIR.mkdir(parents=True, exist_ok=True)
+            dst = OUT_DIR / (stem + ext)
+            for i in range(2, 20):
+                try:
+                    shutil.copyfile(artifact, dst)
+                    return dst
+                except PermissionError:
+                    dst = OUT_DIR / ("%s（%d）%s" % (stem, i, ext))
+            raise RuntimeError("输出文件被占用，请关闭正在查看的成书后重试")
+
+        formats = list(job.formats)
+        for idx, kind in enumerate(formats):
+            if job.state == "cancelled":
+                return
+            base = 72.0 + 24.0 * idx / max(1, len(formats))
+            span = 24.0 / max(1, len(formats))
+            try:
+                if kind == "pdf":
+                    code = run_stream(job, [PY, str(CODE / "build.py"), js.name, typ.name],
+                                      "排版（生成 Typst 源）", base, span * 0.3)
+                    if code != 0:
+                        raise RuntimeError("排版脚本失败（exit %d）" % code)
+                    if job.state == "cancelled":
+                        return
+                    typst = find_typst()
+                    if not typst:
+                        raise RuntimeError("找不到 typst，无法编译精排 PDF；可改用 Word 格式")
+                    code = run_stream(job, [typst, "compile", typ.name, pdf.name,
+                                            "--font-path", str(font_dir())],
+                                      "编译 PDF", base + span * 0.3, span * 0.7)
+                    if code != 0 or not pdf.exists():
+                        raise RuntimeError("PDF 编译失败（exit %d）" % code)
+                    artifact = pdf
+                    stem = "求是%d年第%d期-精排版" % (meta["year"], meta["no"])
+                    ext = ".pdf"
+                else:
+                    code = run_stream(job, [PY, str(CODE / "build_docx.py"), js.name, docx.name],
+                                      "排版 Word 可编辑版", base, span)
+                    if code != 0 or not docx.exists():
+                        raise RuntimeError("Word 生成失败（exit %d）" % code)
+                    artifact = docx
+                    stem = "求是%d年第%d期-可编辑版" % (meta["year"], meta["no"])
+                    ext = ".docx"
+                if job.state == "cancelled":
+                    return
+                job.stage = "归档"
+                dst = archive(artifact, stem, ext)
+                with job.lock:
+                    job.files[kind] = dst
+                    if kind == "pdf":
+                        job.pdf = dst
+                    else:
+                        job.docx = dst
+                job.pct = max(job.pct, base + span)
+                job.add("已生成 %s：%s（%.1f MB）" % (LABELS[kind], dst, dst.stat().st_size / 1048576))
+            except (Exception, SystemExit) as exc:
+                message = str(exc) if isinstance(exc, SystemExit) else "%s: %s" % (type(exc).__name__, exc)
+                with job.lock:
+                    job.failures[kind] = message
+                job.add("!! [%s] %s" % (LABELS.get(kind, kind), message))
 
         if job.state == "cancelled":
             return
-        typst = find_typst()
-        if not typst:
-            raise RuntimeError("找不到 typst，无法编译 PDF")
-        code = run_stream(job, [typst, "compile", typ.name, pdf.name,
-                                "--font-path", str(font_dir())],
-                          "编译 PDF", 78, 18)
-        if code != 0 or not pdf.exists():
-            raise RuntimeError("PDF 编译失败（exit %d）" % code)
-
-        meta = json.loads(js.read_text(encoding="utf-8"))["issue"]
-        job.stage = "归档"
-        OUT_DIR.mkdir(parents=True, exist_ok=True)
-        name = "求是%d年第%d期-精排版.pdf" % (meta["year"], meta["no"])
-        dst = OUT_DIR / name
-        for i in range(2, 20):                      # 同名文件被占用时自动改名
+        if job.pdf:
             try:
-                shutil.copyfile(pdf, dst)
-                break
-            except PermissionError:
-                dst = OUT_DIR / ("求是%d年第%d期-精排版（%d）.pdf" % (meta["year"], meta["no"], i))
-        else:
-            raise RuntimeError("输出文件被占用，请关闭正在查看的 PDF 后重试")
+                import pymupdf
+                job.pages = pymupdf.open(job.pdf).page_count
+            except Exception:
+                job.pages = None
 
-        job.pdf = dst
-        job.name = dst.name
-        job.size = dst.stat().st_size
-        try:
-            import pymupdf
-            job.pages = pymupdf.open(dst).page_count
-        except Exception:
-            job.pages = None
-        job.pct = 100.0
-        job.state = "done"
-        job.stage = "完成"
-        pages = "%d 页，" % job.pages if job.pages else ""
-        job.add("完成：%s（%s%.1f MB）" % (dst, pages, job.size / 1048576))
+        if job.files:
+            job.pct = 100.0
+            if job.failures:
+                job.state = "partial"
+                job.stage = "部分完成"
+                job.error = "；".join("%s未生成：%s" % (LABELS.get(k, k), v) for k, v in job.failures.items())
+            else:
+                job.state = "done"
+                job.stage = "完成"
+            job.add("任务结束：" + ("部分格式生成成功，其余失败" if job.failures else "全部成功"))
+        else:
+            job.state = "error"
+            job.stage = "出错"
+            job.error = "；".join("%s未生成：%s" % (LABELS.get(k, k), v) for k, v in job.failures.items())
     except Exception as exc:
         job.state = "error"
         job.error = str(exc)
@@ -357,14 +462,19 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/download":
             job = JOBS.get((q.get("id") or [""])[0])
-            if not job or not job.pdf or not job.pdf.exists():
+            kind = (q.get("kind") or [""])[0]
+            if job and not kind:
+                kind = "pdf" if job.pdf and job.pdf.exists() else (next(iter(job.files), "") if job.files else "")
+            path = job.files.get(kind) if job else None
+            if not job or kind not in MIME_TYPES or not path or not path.exists():
                 return self._json({"ok": False, "error": "文件不存在"}, 404)
-            data = job.pdf.read_bytes()
-            fn = job.pdf.name
+            data = path.read_bytes()
+            fn = path.name
             from urllib.parse import quote
-            return self._send(200, data, "application/pdf",
+            return self._send(200, data, MIME_TYPES[kind],
                               {"Content-Disposition":
-                               "attachment; filename*=UTF-8''%s" % quote(fn)})
+                               "attachment; filename*=UTF-8''%s" % quote(fn),
+                               "X-Content-Type-Options": "nosniff"})
 
         return self._json({"ok": False, "error": "not found"}, 404)
 
@@ -381,6 +491,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": "期号参数不对"}, 400)
             if not (year > 2000 and 0 < no < 60):
                 return self._json({"ok": False, "error": "请选择年份和期号"}, 400)
+            try:
+                formats = normalize_formats(d.get("format"))
+            except ValueError as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
             for j in JOBS.values():
                 if j.state == "running" and j.year == year and j.no == no:
                     return self._json({"ok": False,
@@ -388,7 +502,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(JOBS) > 60:                       # 只保留最近的记录
                 for k in sorted(JOBS, key=lambda k: JOBS[k].t0)[:20]:
                     JOBS.pop(k, None)
-            job = Job(year, no)
+            job = Job(year, no, formats)
             JOBS[job.id] = job
             threading.Thread(target=run_job, args=(job,), daemon=True).start()
             return self._json({"ok": True, "id": job.id})

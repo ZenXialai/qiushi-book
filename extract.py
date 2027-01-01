@@ -6,7 +6,6 @@ column labels -- things the original downloader's sanitiser throws away.
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import re
 import sys
@@ -17,7 +16,7 @@ from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup, NavigableString, Tag
-from PIL import Image
+from imagekit import ImageAssetError, normalize_image
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 ROOT = Path(__file__).parent
@@ -244,15 +243,29 @@ def parse_blocks(content: Tag, base_url: str, art_i: int, title: str, author: st
     return blocks
 
 
-def download_image(url: str, local: str) -> tuple[int, int]:
+def download_image(url: str, local: str) -> tuple[str, int, int]:
+    """下载（或复用）图片，并按真实内容规范化。
+
+    `local` 只是期望路径；返回 (实际相对路径, 宽, 高)。例如 CDN 在 .jpg 地址
+    返回 PNG 时，最终文件与 JSON 都会使用 .png，后续排版无需再猜格式。
+    """
     path = WORK / local
-    if not path.exists():
+    alt = [path.with_suffix(e) for e in (".png", ".jpg") if path.with_suffix(e) != path]
+    existed = next((p for p in [path, *alt] if p.is_file()), None)
+    if existed is None:
         r = S.get(url, timeout=60)
         r.raise_for_status()
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(r.content)
-    with Image.open(io.BytesIO(path.read_bytes())) as im:
-        w, h = im.size
-    return w, h
+        existed = path
+    norm = normalize_image(existed.read_bytes(), url)
+    final = existed.with_suffix(norm.ext)
+    if final != existed:
+        final.write_bytes(norm.data)
+        existed.unlink()
+    elif norm.converted:
+        final.write_bytes(norm.data)
+    return final.relative_to(WORK).as_posix(), norm.width, norm.height
 
 
 # --------------------------------------------------------------------------
@@ -377,8 +390,8 @@ def main():
         for b in art["blocks"]:
             if b["t"] == "img":
                 try:
-                    w, h = download_image(b["url"], b["src"])
-                    b["w"], b["h"] = w, h
+                    src, w, h = download_image(b["url"], b["src"])
+                    b["src"], b["w"], b["h"] = src, w, h
                 except Exception as exc:  # noqa: BLE001
                     print("  img failed", b["url"], exc)
                     b["w"], b["h"] = 0, 0
@@ -391,7 +404,7 @@ def main():
         cover_url = cand
         break
     cover_rel = IMGDIR + "/cover.jpg"
-    download_image(cover_url, cover_rel)
+    cover_rel, _, _ = download_image(cover_url, cover_rel)
 
     pub = meta.get("publish") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     year, no = meta.get("year") or 0, meta.get("no") or 0

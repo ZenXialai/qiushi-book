@@ -16,16 +16,16 @@ GitHub 自动生成的 “Source code” 包是源码，**不会**包含字体�
 ## 成品里到底有什么
 
 - `qiushi.exe`：C# WinForms 启动器，无黑框；设置隔离环境变量后用包内 `runtime\pythonw.exe -X utf8 -m web.app` 启动本地服务，并打开浏览器。
-- `runtime\`：python.org 官方 Windows embeddable Python 3.14.3（x64）；白名单式 `python314._pth` **不自动加载用户 site-packages**。Typst 0.15.1；以及由 `runtime-requirements.txt` 精确锁定、仅接受预编译 wheel 的 requests / BeautifulSoup / lxml / Pillow 等运行依赖。
+- `runtime\`：python.org 官方 Windows embeddable Python 3.14.3（x64）；白名单式 `python314._pth` **不自动加载用户 site-packages**。Typst 0.15.1；以及由 `runtime-requirements.txt` 精确锁定、仅接受预编译 wheel 的 requests / BeautifulSoup / lxml / Pillow / python-docx 等运行依赖。Word 版由纯 Python 的 `build_docx.py` 生成，不依赖本机安装 Office 或 Typst。
 - `fonts\`：`QiushiSerif-Regular.ttf` 与 `QiushiSerif-Bold.ttf`。由思源宋体 SC VF 2.003 实例化并改名为 Qiushi Serif，SIL OFL 1.1 允许随软件再分发；没有使用保留名 `Source`。**不分发、不内置 fonttools / brotli**，它们只在开发者运行 `make_fonts.py` 时用。
 - `vendor\Qiushi-Downloader\`：仅 `scraper.py`、`models.py` 与许可证，固定在上游提交 `3a2afd38cd2d11c01a7cbe662474f324217ca5f3`；只用于期号/目录发现。源码仓库不提交这三个文件，源码开发者自行 clone。
 - `licenses\`：本项目 MIT、第三方声明、OFL 1.1 全文、上游 MIT、Typst Apache-2.0 LICENSE/NOTICE、Python PSF LICENSE。
 - `使用说明.txt`：给最终用户的操作步骤和常见问题。
-- 不包含任何求是文章、图片或成书 PDF。
+- 不包含任何求是文章、图片或成书 PDF / Word。
 
 ### 安装版与便携版数据落点
 
-| | 程序与字体 | 可变数据/缓存/日志 | 成书 PDF |
+| | 程序与字体 | 可变数据/缓存/日志 | 成书 PDF / Word |
 |---|---|---|---|
 | 安装版 | `%LOCALAPPDATA%\Programs\QiushiReader` | `%LOCALAPPDATA%\qiushi-reader` | `文档\求是出品`（可由启动器环境变量覆盖） |
 | 便携版（有 `portable.flag`） | 解压目录 | `data\` | `output\` |
@@ -52,7 +52,7 @@ python packaging/build_windows.py --stage-only   # 只组装 dist/qiushi-reader
 
 可选开关：`--no-portable`、`--no-fonts`、`--no-installer`。脚本只清理 `dist\` 下白名单范围，不会改你的源码缓存或用户文档。一次全量构建约一分钟（取决于磁盘）。
 
-输出在 `dist\release\`：Setup exe、Portable zip、Fonts zip、`SHA256SUMS.txt`。版本号唯一来源是仓库根的 `version.py`，同时核对启动器 AssemblyVersion、发行说明与打包契约测试。0.3.0 实测体积（压缩后）：Setup 约 57.2 MiB、Portable 约 80.3 MiB、Fonts 约 34.5 MiB，运行目录展开约 165.3 MiB，其中大量体积来自两套完整的中文静态字重；ZIP 内再压缩字体收益有限。
+输出在 `dist\release\`：Setup exe、Portable zip、Fonts zip、`SHA256SUMS.txt`。版本号唯一来源是仓库根的 `version.py`，同时核对启动器 AssemblyVersion、发行说明与打包契约测试。0.4.0 实测体积（压缩后）：Setup 约 57.3 MiB（60,107,153 bytes）、Portable 约 80.6 MiB（84,504,381 bytes）、Fonts 约 34.5 MiB（36,154,671 bytes），运行目录展开约 166.8 MiB。体积主要来自两套完整的中文静态字重，ZIP 内再压缩字体收益有限；0.4.0 相对 0.3.0 新增 python-docx、lxml 及 Word 构建/图片自愈模块。
 
 ## 发布前检查
 
@@ -68,8 +68,8 @@ Get-FileHash dist\release\*.zip, dist\release\*.exe -Algorithm SHA256
 还应在**干净目录/干净 Windows 用户**上人工验收至少一次：
 
 1. 把 Portable ZIP 解压到路径含空格的目录，确认是 `QiushiReader\qiushi.exe`；双击后浏览器自动打开，网页页脚显示版本/运行模式，环境栏无缺失。
-2. 在网页生成最新一期并在 `output\` 找到 PDF；退出后确认没有残留后台 Python 进程。便携版缓存/日志在资料夹内 `data\`，不写程序目录。
-3. 运行 Setup（当前用户、无需管理员），从开始菜单启动，确认 PDF 到 `文档\求是出品`；可卸载且不破坏其他文件。自动化环境用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=<临时目录>` 做隔离烟测，正式人工验收后再留桌面快捷方式。
+2. 在网页生成最新一期，分别选默认「PDF + Word」、仅 Word、仅 PDF，确认对应成品落在 `output\`；用 Word/WPS 打开 `.docx` 确认真实段落/标题/图片可编辑，自动化测试中的 `WordDocumentTest` 会独立重开文件检查结构。退出后确认没有残留后台 Python 进程。便携版缓存/日志在资料夹内 `data\`，不写程序目录。
+3. 运行 Setup（当前用户、无需管理员），从开始菜单启动，确认 PDF 与 Word 到 `文档\求是出品`；可卸载且不破坏其他文件。自动化环境用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=<临时目录>` 做隔离烟测，正式人工验收后再留桌面快捷方式。
 4. 再双击一次：应只恢复/打开已有页面，不启动第二个服务。
 5. 字体包只含两个 TTF、`OFL.txt`、`安装说明.txt`，不带任何文章或 PDF。
 
@@ -79,9 +79,9 @@ Get-FileHash dist\release\*.zip, dist\release\*.exe -Algorithm SHA256
 
 1. 更新 `CHANGELOG.md`、README 与版本号；运行测试与成品烟测，检查 `git status` 无输出、无文章/图片/PDF/字体/大二进制误入 Git（`dist/`、`.build/`、`fonts/` 均忽略）。
 2. 提交并推送主分支（`git push origin main`），确认 CI 通过。安装包和字体是 **Release 附件**，不提交进 Git 历史。
-3. 给该提交打并推送标签（如 `git tag -a v0.3.0 -m "v0.3.0"` → `git push origin v0.3.0`）。
-4. 创建 GitHub Release（`gh release create v0.3.0 dist/release/QiushiReader-Setup-0.3.0.exe dist/release/QiushiReader-Portable-0.3.0.zip dist/release/QiushiReader-Fonts-0.3.0.zip dist/release/SHA256SUMS.txt --title "v0.3.0" --notes-file <notes>`）。说明里写清安装/便携区别、无需管理员、首次使用联网、未签名提示、Qiushi Serif/OFL 修改与第三方随包声明。
-5. 用 `gh release view v0.3.0 --json assets,isDraft,isPrerelease,url` 核对资产齐全且非草稿/非预发布；从公开资产 URL 下载一遍校验 SHA-256，优先安装版真实全新环境验收。发布后不要静默替换同名资产；有问题就发补丁版本。
+3. 给该提交打并推送标签（如 `git tag -a v0.4.0 -m "v0.4.0"` → `git push origin v0.4.0`）。
+4. 创建 GitHub Release（`gh release create v0.4.0 dist/release/QiushiReader-Setup-0.4.0.exe dist/release/QiushiReader-Portable-0.4.0.zip dist/release/QiushiReader-Fonts-0.4.0.zip dist/release/SHA256SUMS.txt --title "v0.4.0" --notes-file <notes>`）。说明里写清 PDF + 可编辑 Word、安装/便携区别、无需管理员或 Office、首次使用联网、未签名提示、Qiushi Serif/OFL 修改与第三方随包声明。
+5. 用 `gh release view v0.4.0 --json assets,isDraft,isPrerelease,url` 核对资产齐全且非草稿/非预发布；从公开资产 URL 下载一遍校验 SHA-256，优先安装版真实全新环境验收。发布后不要静默替换同名资产；有问题就发补丁版本。
 
 ## 第三方合规提醒
 

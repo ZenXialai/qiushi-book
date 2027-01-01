@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("求是精排")]
 [assembly: System.Reflection.AssemblyDescription("求是精排 · 离线排书工具")]
 [assembly: System.Reflection.AssemblyProduct("求是精排")]
-[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.4.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.4.0.0")]
 
 namespace QiushiReader
 {

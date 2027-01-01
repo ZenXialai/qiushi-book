@@ -6,6 +6,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from imagekit import validate_issue_images
+
 ROOT = Path(__file__).resolve().parent
 _args = sys.argv[1:]
 JSON_PATH = Path(_args[0]) if _args else ROOT / "issue.json"
@@ -145,6 +147,10 @@ def emit_body(blocks, float_from=0, maxh=MAXIMG_H, placement="bottom"):
 
 
 def build():
+    problems = validate_issue_images(ISSUE, JSON_PATH.parent)
+    if problems:
+        raise SystemExit("排版预检失败：\n  - " + "\n  - ".join(problems) +
+                         "\n请运行 python make.py --force 重新抓取，或删除对应缓存后重试。")
     arts = ISSUE["articles"]
     nimg = sum(1 for a in arts for b in a["blocks"] if b["t"] == "img")
 

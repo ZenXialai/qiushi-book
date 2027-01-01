@@ -5,6 +5,7 @@
 /issue*.json
 /book*.typ
 *.pdf
+*.docx
 
 # ---- 字体（OFL 衍生文件，由 make_fonts.py 本地生成）----
 /fonts/

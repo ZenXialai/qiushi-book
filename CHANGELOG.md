@@ -2,6 +2,64 @@
 
 本项目遵循语义化版本；每个版本的 GitHub Release 页面也附有说明。
 
+## [v0.4.0] - 2027-01-01
+
+在精排 PDF 之外，现在可以一键同时得到一份**真正可编辑的 Word 文档**。仍然不需要本机安装 Python、Typst、字体或 Git；仅生成 Word 时连排版引擎 Typst 也不需要。
+
+### 新增
+
+- **原生可编辑 Word（.docx）**：
+  - 新增 `build_docx.py`，把同一份结构化期刊数据排成 A4 Word：封面、目录和正文分为三节；目录是可点击的站内超链接，标题使用 Word 内置「标题 1 / 标题 2」样式，可在导航窗格跳转；正文从第 1 页起编页码。
+  - 正文为 Word 原生段落，可逐段选中、改写、复制；正文宋体小四、首行缩进两字符、1.5 倍行距，小标题、作者、图注与引用使用对应样式。图片真实嵌入文档并受页面宽高约束，图注紧跟图片；原生文字表格重建为 Word 表格并设置表头跨页重复，统计图表仍按原始图片保留。
+  - `.docx` 不是 PDF/图片改名，也不依赖 Microsoft Office 或 WPS 来生成；但查看与继续编辑需要用户本机有 Word、WPS 或其他兼容软件。Word 版是语义重排，不承诺与 PDF 逐页同版式。
+- **网页与命令行双格式输出**：
+  - 工作台新增输出格式：`PDF + Word`（默认）、`仅 PDF`、`仅 Word 可编辑版`；完成页对不同格式分别提供下载。命令行新增 `python make.py --issue 24 --format both|pdf|word`（`docx` 同 `word`）。
+  - 两种格式独立生成、分别保留结果。一种失败时任务显示「部分完成」，已成功的另一种仍可下载；仅 Word 模式不调用或检查 Typst。
+  - 下载路由分别返回 `.pdf` 与 `.docx` 对应的 MIME 类型、文件名；历史任务快照也能列出两种成品。
+- **图片真实内容校验与缓存自愈（`imagekit.py`）**：
+  - 抓取后按真实字节识别 JPEG / PNG / WebP / GIF 等格式，不再只信 URL 后缀。JPEG RGB、RGBA PNG 等兼容文件保持原样；调色板 PNG、透明图等会规范化为稳定的 RGB 输出，修正记录尺寸并更新缓存 JSON。
+  - 后缀与真实编码不符（例如伪装的 PNG）或缓存元数据陈旧时自动纠正，不必用户手动删缓存；图片缺失、空文件或无法解码时，明确报告期号、文章与源文件名，不输出损坏文档。
+  - PDF 与 Word 构建前都会验证；Word 侧按实际内容读取并嵌入图片。
+- **打包版同步升级**：版本 `0.4.0`；内置 `python-docx 1.1.2` 及其依赖（锁定在 `packaging/runtime-requirements.txt`），仍只从官方预编译 wheel 安装。网页环境栏会检查 Word 生成环境；发行包名、安装脚本、启动器版本、用户说明与第三方许可均已更新。
+
+### 修复与调试记录
+
+这一版在发布前用真实 Word 引擎对生成的 `.docx` 做了解剖核验，并逐段对照源数据。下面两项不是“以后计划”，而是调试中发现并已修复的缺陷；对应回归测试已纳入 `tests/test_dual.py`。
+
+- **中文首行缩进“样式继承”导致居中元素整体右偏**：
+  - 现象：PDF 版面正常，但 Word／WPS 中封面、目录标题、文章标题、图片与署名并非真正居中，而是整体向右偏移；按页面坐标测量约 26–27pt。
+  - 根因：为了让正文首行缩进两字，Normal 样式写入了中文字符单位 `w:firstLineChars="200"`。派生样式和居中段落虽然在 python-docx 中把 `first_line_indent` 设为 0，却仍继承或残留 `firstLineChars`，Word 因而对标题、图片等也应用首行缩进。仅改 `firstLine` 不够，必须同时把字符单位属性清零。
+  - 修复：统一通过底层 OOXML 设置 `w:firstLineChars`，同时兼容样式对象与段落对象的不同 XML 入口；派生样式及居中、图片、署名等段落显式清零，正文 Normal 保留两字符缩进。重新由 Word 导出并逐项核对居中标题、封面行、图片与署名的位置。
+- **图片后直接接正文时，可能漏掉紧邻的段落**：
+  - 现象：自动审计一份真实成书的段落数量时，发现某篇文章比源数据少一段，且恰好是开篇第一张图片后的第一段；PDF 中该段存在，只有 Word 未写入，因此不能单靠最终 PDF 或文件“能打开”判断成功。
+  - 根因：处理图片块时假定下一块必定是图注，无条件跳过一块。多数文章确实是“图片→图注”，但该篇是“图片→正文”，跳过图注的逻辑便误吞了正文。
+  - 修复：仅当下一块的类型确实是 `cap`（图注）时才一并处理；若下一块是正文则正常进入下一轮写入。修复后重新生成并用源 JSON 逐段核对正文，缺失段落消除；回归测试覆盖“图片后没有图注”的版式。
+- **图片真实编码与记录后缀／尺寸不一致**：抓取链接与实际返回格式可能不符（如实际 WebP／PNG 却记录成别的后缀），或图片元数据陈旧，导致排版或嵌入失败。新增 `imagekit.py` 按真实字节识别并规范化，必要时转换后写回上下文与尺寸信息；旧缓存会自动修复，不要求用户手工清空。缺图、空文件与不可解码图片则在生成前明确报错。
+
+### 变更
+
+- `requirements.txt` 新增 `python-docx>=1.1.2`；`.gitignore` 忽略根目录生成的 `*.docx`。
+- 重写 `README.md`：普通用户的下载与三步使用放在最前，源码、测试、打包与许可放在后面并去掉重复说明；同步更新 `packaging/README.md` / `packaging/README-USER.txt`，明确 PDF 用内置 Qiushi Serif，Word 版使用 Windows 常见宋体、黑体、楷体，无需额外安装字体包，并如实说明可编辑范围与版式限制。
+- `THIRD-PARTY-NOTICES.md` 增列 python-docx 1.1.2（MIT）及其 wheel 依赖；文档内容声明改为同时涵盖生成的 PDF 与 Word。
+
+### 验证结果
+
+- 自动化：`python -X utf8 -m unittest discover -s tests -v` **46 项全部通过**（重建发行包后复跑，约 3.4 秒）。新增 `tests/test_dual.py` 覆盖图片保留/转换/自愈/报错、真实 `.docx` 生成与重开（标题样式、内嵌图、图片后段落不丢失）、仅 Word 不调用 Typst、格式归一化、PDF 失败仍保留 Word、双 MIME 下载；打包契约测试验证组装目录实际含 `build_docx.py`、`imagekit.py` 且隔离的内嵌 Python 可导入 `docx 1.1.2`。
+- 发行包构建：`python packaging/build_windows.py` 成功（运行目录约 166.8 MiB）。`dist/release/` 生成并校验：
+  - `QiushiReader-Portable-0.4.0.zip`：84,504,381 bytes（约 80.6 MiB）
+  - `QiushiReader-Setup-0.4.0.exe`：60,107,153 bytes（约 57.3 MiB）
+  - `QiushiReader-Fonts-0.4.0.zip`：36,154,671 bytes（约 34.5 MiB）
+- 打包版实际成品：用 `dist/qiushi-reader/runtime/python.exe`（内嵌 Python 3.14.3 + python-docx 1.1.2）直接运行组装目录内的 `build_docx.py` 处理真实第 2027-01 期缓存，生成 4,760,439 bytes 的 Word；独立重开核验 **20 篇文章 / 26 幅原配图 + 封面共 27 个内嵌媒体 / 430 个段落 / 20 条目录书签链接 / 64 个标题段落 / 3 节**，正文页脚有 `PAGE` 域、目录为内部超链接；对照源数据逐段审计，正文无遗漏。另用 Word 引擎导出 PDF 复核中文版式，用 WPS Writer 实际打开并渲染确认共 **109 页**：封面、目录、本期导读、正文分页、图表页与页码显示正常，段落与样式均为原生内容。
+- 打包版服务联调：用该内嵌运行时启动最终组装目录的 `web.app`，`/api/health` 返回 `version=0.4.0`、`mode=portable`、`packaged=true`、`word_available=true`、`missing=[]`；通过真实 HTTP `POST /api/build` 选 `format=both`，任务从 PDF 与 Word 同时生成至 `done`，再从 `/api/download` 实际下载两份文件，验证 PDF 以 `%PDF-` 开头、Word 以 ZIP/OOXML 的 `PK` 魔数开头，大小分别为 5,861,884 与 4,760,439 bytes。
+- 三份发行附件已生成并校验：`QiushiReader-Setup-0.4.0.exe`、`QiushiReader-Portable-0.4.0.zip`、`QiushiReader-Fonts-0.4.0.zip` 的 SHA-256 记录在 `dist/release/SHA256SUMS.txt`，与 GitHub Release 的 `SHA256SUMS.txt` 一致。
+- 最终双格式样例保存在本机 `output/求是2027年第1期-精排版.pdf` 与 `output/求是2027年第1期-可编辑版.docx`。
+
+### 升级说明
+
+- **Windows 用户**：安装 v0.4.0 即可，旧版本地缓存（包括曾因后缀有问题的图片）会自动修复或重新获取。生成的 `.docx` 用 Word / WPS 双击打开即可编辑；如果打开后版式被本机字体替换影响，可在 Word 中替换为本机喜欢的正文字体，或安装可选 Qiushi Serif 字体包用于其他文档。
+- **源码用户**：拉取后运行 `pip install -r requirements.txt` 安装 `python-docx`；只生成 PDF 的旧命令保持兼容，默认现在会同时生成 PDF 与 Word。需要 PDF 时仍须有 Typst 0.13+。
+- v0.4.0 发行文件已通过自动化、成品渲染与打包版服务联调；安装包、便携包、可选字体包与校验文件均已作为 GitHub Release 附件发布。普通用户直接下载，无需先安装旧版；源码用户保留原有 PDF 用法，默认额外生成 Word。
+
 ## [v0.3.0] - 2026-12-21
 
 Windows 用户现在可以把它当作普通软件直接安装使用：下载安装包、双击、在浏览器里选一期，不再需要自己配置 Python、Typst、字体、Git 或命令行。源码开发方式保持不变。
@@ -90,6 +148,7 @@ Windows 用户现在可以把它当作普通软件直接安装使用：下载安
 - 思源宋体静态实例生成脚本、README 使用说明、冒烟测试与 GitHub Actions CI。
 - MIT 许可与第三方声明（上游 Qiushi-Downloader、思源宋体、Typst 等）。
 
+[v0.4.0]: https://github.com/ZenXialai/qiushi-book/releases/tag/v0.4.0
 [v0.3.0]: https://github.com/ZenXialai/qiushi-book/releases/tag/v0.3.0
 [v0.2.0]: https://github.com/ZenXialai/qiushi-book/releases/tag/v0.2.0
 [v0.1.0]: https://github.com/ZenXialai/qiushi-book/releases/tag/v0.1.0
